@@ -1,0 +1,74 @@
+#!/bin/bash
+
+ModDirFormat="$1"
+
+cd ./arma3/233780
+
+workshopDir="./steamapps/workshop/content/107410"
+
+if [ -d "$workshopDir" ]; then
+  echo "Converting and linking mods"
+
+  # Convert uppercase filenames to lowercase
+  find "$workshopDir/" -depth -name "*[A-Z]*" -print0 | \
+    xargs -0 -I {} bash -c "mv \"{}\" \"\$(echo \"{}\" | sed 's,\(.*\)\/\(.*\),\1\/\L\2,')\"" >/dev/null 2>&1
+
+  find "$workshopDir" -maxdepth 1 -mindepth 1 -type d | while read -r modDir; do
+    modName=""
+
+    # Extract modName from meta.cpp
+    metaCppPath="$modDir/meta.cpp"
+    if [ -f "$metaCppPath" ]; then
+      modName=$(sed -n 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"\([^"]\+\)".*/\1/p' "$metaCppPath")
+    fi
+
+    if [ -z "$modName" ]; then
+      # Fallback: Try mod.cpp if meta.cpp does not contain a name
+      modCppPath="$modDir/mod.cpp"
+      if [ -f "$modCppPath" ]; then
+        modName=$(sed -n 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"\([^"]\+\)".*/\1/p' "$modCppPath")
+      fi
+
+      if [ -z "$modName" ]; then
+        # Final fallback: Ask the Steam Web API for the workshop item's title
+        modID=$(basename "$modDir")
+        steamApi="https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
+        response=""
+        if command -v curl >/dev/null 2>&1; then
+          response=$(curl -fsS --max-time 30 -d "itemcount=1&publishedfileids[0]=$modID" "$steamApi" 2>/dev/null)
+        elif command -v wget >/dev/null 2>&1; then
+          response=$(wget -qO- --timeout=30 --post-data="itemcount=1&publishedfileids[0]=$modID" "$steamApi" 2>/dev/null)
+        fi
+        # The first "title" member, with its escaped quotes, slashes and backslashes restored
+        modName=$(printf '%s' "$response" | grep -oE '"title"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' | head -n 1 | \
+          sed -E 's/^"title"[[:space:]]*:[[:space:]]*"//; s/"$//; s/\\"/"/g; s/\\\//\//g; s/\\\\/\\/g')
+
+        if [ -z "$modName" ]; then
+          echo "Error: Unable to retrieve name for workshop item $modID. Skipping"
+          continue
+        fi
+      fi
+    fi
+
+    # Sanitise modName
+    modName=$(echo "$modName" | tr '/' '-' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+
+    if [ "$ModDirFormat" = "false" ]; then
+      # Remove @name symlinks
+      rm -f "./@$modName" >/dev/null 2>&1
+
+      # Create numbered symlinks
+      ln -sf "$modDir" ./
+    else
+      # Remove numbered symlinks
+      rm -f "./$(basename "$modDir")" >/dev/null 2>&1
+
+      # Create @name symlink
+      ln -sfT "$modDir" "./@$modName"
+    fi
+  done
+else
+  echo "No mods to convert and link"
+fi
+
+exit 0
